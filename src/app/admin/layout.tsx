@@ -62,6 +62,18 @@ const NAV: AdminNavGroup[] = [
     ],
   },
   {
+    /*
+     * Las fichas de clientas. Va acá arriba, entre lo que se usa atendiendo,
+     * y no abajo con la configuración: se abre con la clienta sentada en la
+     * silla, no una vez por mes.
+     */
+    label: "Clientas",
+    icon: "record",
+    items: [
+      { href: "/admin/clientas", label: "Clientas", icon: "record", adminOnly: false },
+    ],
+  },
+  {
     label: "Horarios",
     icon: "calendar",
     items: [

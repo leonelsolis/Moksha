@@ -534,6 +534,121 @@ const MIGRATIONS: Migration[] = [
        ON appointments(booking_group)
        WHERE booking_group IS NOT NULL`,
   ],
+
+  // ── v15 · fichas de clientas ────────────────────────────────────────────
+  [
+    /**
+     * La clienta como entidad propia, y su ficha.
+     *
+     * Hasta acá "la clienta" no existía en la base: cada turno guardaba su
+     * propia copia del nombre, el DNI y el teléfono, y dos turnos de la misma
+     * persona eran dos filas sin nada que las uniera. Alcanzaba mientras lo
+     * único que se necesitaba fuera atender el turno de hoy.
+     *
+     * La ficha de papel es lo que obliga a cambiarlo: los datos de salud, el
+     * diagnóstico de la uña natural y las medidas no son del turno, son de la
+     * persona, y se consultan y se corrigen a lo largo de los años. Guardarlos
+     * en el turno los dejaría repetidos y desactualizados en cada fila.
+     *
+     * `dni` es la identidad cuando está cargado, pero NO es obligatorio: en el
+     * local hay clientas de años de las que solo se tiene el nombre y el
+     * teléfono. Por eso el índice único es parcial —solo sobre los DNI que no
+     * están vacíos—, que es lo que deja convivir una sola fila por DNI real
+     * con todas las clientas sin DNI que haga falta.
+     */
+    `CREATE TABLE IF NOT EXISTS clients (
+       id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+       first_name         TEXT    NOT NULL,
+       last_name          TEXT    NOT NULL DEFAULT '',
+       dni                TEXT    NOT NULL DEFAULT '',
+       phone              TEXT    NOT NULL DEFAULT '',
+       email              TEXT    NOT NULL DEFAULT '',
+       birthdate          TEXT,
+       notes              TEXT    NOT NULL DEFAULT '',
+       created_at         INTEGER NOT NULL DEFAULT (unixepoch()),
+       updated_at         INTEGER NOT NULL DEFAULT (unixepoch()),
+       created_by_user_id INTEGER
+     )`,
+
+    `CREATE UNIQUE INDEX IF NOT EXISTS clients_dni_idx
+       ON clients (dni) WHERE dni <> ''`,
+
+    `CREATE INDEX IF NOT EXISTS clients_phone_idx ON clients (phone)`,
+
+    `CREATE INDEX IF NOT EXISTS clients_name_idx ON clients (last_name, first_name)`,
+
+    /**
+     * La ficha propiamente dicha: una por clienta y por rubro.
+     *
+     * El contenido va como JSON en una sola columna y no como cincuenta
+     * columnas, a propósito. Una ficha es un formulario de papel: sus casilleros
+     * cambian cuando el negocio cambia de técnica, y cada cambio sería otra
+     * migración sobre una tabla con una fila por clienta. Como además nunca se
+     * consulta "todas las que tengan tiroides" —se abre la ficha de una persona
+     * y se lee entera—, no se pierde nada por no tenerlo en columnas.
+     *
+     * La forma de ese JSON vive en src/lib/client-records.ts, que es también lo
+     * que dibuja el formulario y lo que valida lo que entra. Un casillero que
+     * se saque de ahí deja de mostrarse y deja de guardarse, pero lo guardado
+     * antes no se borra: la ficha vieja sigue teniendo lo que se escribió.
+     */
+    `CREATE TABLE IF NOT EXISTS client_records (
+       id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+       client_id          INTEGER NOT NULL REFERENCES clients (id) ON DELETE CASCADE,
+       kind               TEXT    NOT NULL,
+       data               TEXT    NOT NULL DEFAULT '{}',
+       updated_at         INTEGER NOT NULL DEFAULT (unixepoch()),
+       updated_by_user_id INTEGER
+     )`,
+
+    `CREATE UNIQUE INDEX IF NOT EXISTS client_records_kind_idx
+       ON client_records (client_id, kind)`,
+
+    /**
+     * Las tablas de la ficha que se llenan visita tras visita.
+     *
+     * En el papel son el "Registro de visitas" de uñas y los cuadros de
+     * lifting, henna y alisado de la ficha de cejas: filas que se agregan, no
+     * campos que se corrigen. Por eso son una tabla aparte de `client_records`
+     * y no otro pedazo de su JSON: lo de arriba se edita, esto se acumula.
+     *
+     * `kind` dice de qué cuadro es la fila, porque cada uno tiene sus propias
+     * columnas; `data` las guarda, con el mismo criterio que la ficha.
+     *
+     * `date` es la fecha de la visita en texto 'YYYY-MM-DD', igual que en los
+     * turnos, y es lo que ordena el historial. `created_at` es otra cosa: el
+     * momento en que alguien la anotó, que puede ser días después.
+     */
+    `CREATE TABLE IF NOT EXISTS client_visits (
+       id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+       client_id          INTEGER NOT NULL REFERENCES clients (id) ON DELETE CASCADE,
+       kind               TEXT    NOT NULL,
+       date               TEXT    NOT NULL,
+       data               TEXT    NOT NULL DEFAULT '{}',
+       created_at         INTEGER NOT NULL DEFAULT (unixepoch()),
+       created_by_user_id INTEGER
+     )`,
+
+    `CREATE INDEX IF NOT EXISTS client_visits_client_idx
+       ON client_visits (client_id, kind, date)`,
+
+    /**
+     * Qué clienta es cada turno.
+     *
+     * NULL en todo turno que ya existe y en todo turno nuevo mientras nadie
+     * abra una ficha: el turno sigue funcionando exactamente igual sin esto.
+     * Lo que agrega es que, abierta la ficha, se pueda ver el historial real de
+     * esa persona en lugar de adivinarlo por coincidencia de nombre.
+     *
+     * Es un id suelto y no una clave foránea con borrado en cascada por la
+     * misma razón que `created_by_user_id`: borrar una ficha no puede borrar
+     * los turnos que ya se atendieron.
+     */
+    `ALTER TABLE appointments ADD COLUMN client_id INTEGER`,
+
+    `CREATE INDEX IF NOT EXISTS appointments_client_idx
+       ON appointments (client_id)`,
+  ],
 ];
 
 /**
