@@ -331,12 +331,23 @@ export const appointments = sqliteTable(
     transferReviewedBy: integer("transfer_reviewed_by"),
     /** El movimiento de Mercado Pago que lo matcheó, si fue automático. */
     transferMpPaymentId: text("transfer_mp_payment_id"),
+
+    /**
+     * La ficha de la clienta, cuando se la vinculó. Ver `clients`.
+     *
+     * NULL en todo turno que ya existía y en los nuevos hasta que alguien abra
+     * la ficha: el turno no necesita esto para nada de lo suyo. Es un id suelto
+     * y no una clave foránea porque borrar una ficha no puede llevarse puestos
+     * los turnos que ya se atendieron.
+     */
+    clientId: integer("client_id"),
   },
   (t) => [
     uniqueIndex("appointments_cancel_token_idx").on(t.cancelTokenHash),
     index("appointments_date_idx").on(t.date, t.professionalId),
     index("appointments_lookup_idx").on(t.dni, t.email),
     index("appointments_group_idx").on(t.bookingGroup),
+    index("appointments_client_idx").on(t.clientId),
   ],
 );
 
@@ -479,6 +490,110 @@ export const whatsappMessages = sqliteTable(
   ],
 );
 
+/**
+ * Las clientas del local.
+ *
+ * Es la entidad que faltaba: hasta ahora una persona existía solamente como la
+ * copia de su nombre y su DNI dentro de cada turno. Esta tabla es lo que la
+ * convierte en alguien con historia —su ficha, sus medidas, lo que le hizo mal
+ * la vez pasada— en lugar de en una fila por visita.
+ *
+ * Ningún dato es obligatorio salvo el nombre, por el mismo motivo que en los
+ * turnos cargados a mano: en el mostrador se anota lo que la clienta dice. El
+ * DNI, cuando está, es la identidad —hay un índice único parcial sobre los que
+ * no están vacíos—, pero una clienta sin DNI es un caso normal.
+ */
+export const clients = sqliteTable(
+  "clients",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    firstName: text("first_name").notNull(),
+    lastName: text("last_name").notNull().default(""),
+    /** Normalizado sin puntos. Vacío = no se lo pidieron. */
+    dni: text("dni").notNull().default(""),
+    phone: text("phone").notNull().default(""),
+    email: text("email").notNull().default(""),
+    /** 'YYYY-MM-DD'. NULL = no se cargó. */
+    birthdate: text("birthdate"),
+    /** Lo que no entra en ningún casillero de la ficha. */
+    notes: text("notes").notNull().default(""),
+    createdAt: integer("created_at")
+      .notNull()
+      .default(sql`(unixepoch())`),
+    updatedAt: integer("updated_at")
+      .notNull()
+      .default(sql`(unixepoch())`),
+    createdByUserId: integer("created_by_user_id"),
+  },
+  (t) => [
+    index("clients_phone_idx").on(t.phone),
+    index("clients_name_idx").on(t.lastName, t.firstName),
+  ],
+);
+
+/**
+ * La ficha de una clienta en un rubro: uñas, cejas y pestañas.
+ *
+ * Una fila por clienta y por rubro. El contenido entero va en `data` como
+ * JSON, y qué casilleros tiene cada ficha lo define src/lib/client-records.ts:
+ * ese módulo es a la vez el formulario que se dibuja y la validación de lo que
+ * entra.
+ *
+ * Es JSON y no columnas porque una ficha es un formulario de papel: cambia
+ * cuando el negocio cambia de técnica, y cada casillero nuevo sería otra
+ * migración. Nunca se busca "todas las clientas con tiroides" —se abre una
+ * ficha y se la lee entera—, así que no se pierde nada por no poder
+ * consultarla por campo.
+ */
+export const clientRecords = sqliteTable(
+  "client_records",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id, { onDelete: "cascade" }),
+    /** 'nails' | 'brows'. Ver `RECORD_KINDS` en src/lib/client-records.ts. */
+    kind: text("kind").notNull(),
+    data: text("data").notNull().default("{}"),
+    updatedAt: integer("updated_at")
+      .notNull()
+      .default(sql`(unixepoch())`),
+    updatedByUserId: integer("updated_by_user_id"),
+  },
+  (t) => [uniqueIndex("client_records_kind_idx").on(t.clientId, t.kind)],
+);
+
+/**
+ * Los cuadros de la ficha que se llenan visita tras visita.
+ *
+ * En el papel son el "Registro de visitas" de uñas y los cuadros de lifting,
+ * henna y alisado de la ficha de cejas. La diferencia con `client_records` es
+ * que esto se acumula y aquello se corrige: una fila por visita, que no se
+ * vuelve a tocar.
+ *
+ * `date` es el día de la visita, texto 'YYYY-MM-DD' como en los turnos, y es
+ * lo que ordena el historial. `createdAt` es cuándo alguien la anotó, que
+ * puede ser otro día.
+ */
+export const clientVisits = sqliteTable(
+  "client_visits",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    clientId: integer("client_id")
+      .notNull()
+      .references(() => clients.id, { onDelete: "cascade" }),
+    /** De qué cuadro es la fila. Ver `VISIT_KINDS`. */
+    kind: text("kind").notNull(),
+    date: text("date").notNull(),
+    data: text("data").notNull().default("{}"),
+    createdAt: integer("created_at")
+      .notNull()
+      .default(sql`(unixepoch())`),
+    createdByUserId: integer("created_by_user_id"),
+  },
+  (t) => [index("client_visits_client_idx").on(t.clientId, t.kind, t.date)],
+);
+
 export type Professional = typeof professionals.$inferSelect;
 export type ServiceCategory = typeof serviceCategories.$inferSelect;
 export type Service = typeof services.$inferSelect;
@@ -490,3 +605,6 @@ export type AdminUser = typeof adminUsers.$inferSelect;
 export type PasswordReset = typeof passwordResets.$inferSelect;
 export type WhatsappMessage = typeof whatsappMessages.$inferSelect;
 export type WhatsappKind = WhatsappMessage["kind"];
+export type Client = typeof clients.$inferSelect;
+export type ClientRecord = typeof clientRecords.$inferSelect;
+export type ClientVisit = typeof clientVisits.$inferSelect;
